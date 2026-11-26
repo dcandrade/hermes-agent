@@ -20,9 +20,18 @@ pytestmark = [
 OLD = time.time() - 48 * 3600
 
 
+def _as_other_uid(monkeypatch):
+    """The pruner sees every file here as another uid's: what root-owned container output looks
+    like to it, without needing root. The kernel still lets this user chmod them, so a chmod
+    the prune must not attempt would show in the modes."""
+    euid = os.geteuid()
+    monkeypatch.setattr(os, "geteuid", lambda: euid + 1)
+
+
 def _undeletable_entry(root, name="lane"):
     """``<name>/ro/blob`` with ``ro`` mode 0500: rmtree removes everything else and fails
-    on ``blob`` with EACCES, the same residue a root-owned container write leaves."""
+    on ``blob`` with EACCES, the same residue a root-owned container write leaves (with
+    :func:`_as_other_uid`; a read-only dir this user owns is made writable and removed)."""
     entry = root / name
     ro = entry / "ro"
     ro.mkdir(parents=True)
@@ -69,6 +78,7 @@ def test_undeletable_or_unreadable_entry_logged_once_then_skipped_without_walk(t
         os.utime(p, (OLD, OLD))
     locked.chmod(0)
     log_file = tmp_path / "logs" / "scratch-prune.log"
+    _as_other_uid(monkeypatch)
     walked = _walk_spy(monkeypatch, root)
     try:
         assert scratch.prune_idle_entries(root, 24, frozenset(), log_file) == 0
@@ -85,9 +95,11 @@ def test_undeletable_or_unreadable_entry_logged_once_then_skipped_without_walk(t
             assert len(lines) == 1, lines
             assert f"sudo rm -rf {e}" in lines[0], lines[0]
         assert (ro / "blob").exists()
+        assert stat.S_IMODE(ro.stat().st_mode) == 0o500, "another uid's dir is never chmodded"
     finally:
-        ro.chmod(0o700)
-        locked.chmod(0o700)
+        for d in (ro, locked):
+            if d.exists():
+                d.chmod(0o700)
 
 
 def test_fixed_expired_or_other_uid_entry_is_judged_again(tmp_path, monkeypatch):
@@ -95,6 +107,7 @@ def test_fixed_expired_or_other_uid_entry_is_judged_again(tmp_path, monkeypatch)
     entry, ro = _undeletable_entry(root)
     other, other_ro = _undeletable_entry(root, "other")
     log_file = tmp_path / "logs" / "scratch-prune.log"
+    _as_other_uid(monkeypatch)
     walked = _walk_spy(monkeypatch, root)
     now = time.time()
     try:
@@ -128,3 +141,67 @@ def test_fixed_expired_or_other_uid_entry_is_judged_again(tmp_path, monkeypatch)
         for d in (ro, other_ro):
             if d.exists():
                 d.chmod(0o700)
+
+
+def _age(*paths):
+    for p in paths:
+        os.utime(p, (OLD, OLD), follow_symlinks=False)
+
+
+def test_own_read_only_tree_is_made_writable_and_removed(tmp_path, monkeypatch):
+    """Pants leaves ``.pants_exec_dir/immutable_inputs*`` 0555 as this same user: a chmod
+    removes it, the ``sudo rm -rf`` a stuck record would hint at is never needed."""
+    root = tmp_path / "scratch"
+    entry = root / "lane"
+    inputs = entry / ".pants_exec_dir" / "immutable_inputs" / "a1b2"
+    inputs.mkdir(parents=True)
+    (inputs / "blob").write_text("x", encoding="utf-8")
+    (inputs / "blob").chmod(0o444)
+    read_only = [entry, inputs.parent.parent, inputs.parent, inputs]  # top-down
+    _age(inputs / "blob", *read_only)
+    for d in read_only:
+        d.chmod(0o555)
+    log_file = tmp_path / "logs" / "scratch-prune.log"
+    _walk_spy(monkeypatch, root)
+    try:
+        assert scratch.prune_idle_entries(root, 24, frozenset(), log_file) == 1
+        assert not entry.exists()
+        assert not (root / ".prune_stuck.json").exists()
+        [line] = _lines(log_file, entry)
+        assert "scratch prune: removed" in line, line
+    finally:
+        for d in read_only:
+            if d.exists():
+                d.chmod(0o700)
+
+
+def test_symlink_out_of_a_read_only_entry_keeps_its_target_modes(tmp_path, monkeypatch):
+    root = tmp_path / "scratch"
+    outside_dir, outside_file = tmp_path / "outside", tmp_path / "outside.txt"
+    (outside_dir / "sub").mkdir(parents=True)
+    (outside_dir / "keep").write_text("x", encoding="utf-8")
+    outside_file.write_text("x", encoding="utf-8")
+    entry = root / "lane"
+    ro = entry / "immutable_inputs"
+    ro.mkdir(parents=True)
+    (ro / "dir_link").symlink_to(outside_dir, target_is_directory=True)
+    (ro / "file_link").symlink_to(outside_file)
+    _age(ro / "dir_link", ro / "file_link", ro, entry)
+    (outside_dir / "sub").chmod(0o500)
+    outside_dir.chmod(0o500)
+    outside_file.chmod(0o400)
+    ro.chmod(0o555)
+    log_file = tmp_path / "logs" / "scratch-prune.log"
+    _walk_spy(monkeypatch, root)
+    try:
+        assert scratch.prune_idle_entries(root, 24, frozenset(), log_file) == 1
+        assert not entry.exists()
+        for d in (outside_dir, outside_dir / "sub"):
+            assert stat.S_IMODE(d.stat().st_mode) == 0o500, d
+        assert stat.S_IMODE(outside_file.stat().st_mode) == 0o400
+        assert (outside_dir / "keep").exists()
+    finally:
+        outside_dir.chmod(0o700)
+        (outside_dir / "sub").chmod(0o700)
+        if ro.exists():
+            ro.chmod(0o700)

@@ -320,7 +320,9 @@ removes it (`sudo rm -rf '<path>'`, or a `docker run … rm -rf` alternative whe
 installed) and then skipped, not re-scanned every hour, until it is gone, its top directory
 changes, or the directories that refused access become accessible to you (for example after
 `sudo chown -R`); it is also re-checked once a week regardless. Hermes never runs that command
-itself. `hermes doctor`
+itself. When every directory that refused access is your own (a build tool's read-only
+sandbox inputs, such as Pants' `immutable_inputs` at mode 0555), Hermes adds owner `rwx` to
+the idle entry's directories, never following a symlink out of it, and deletes it. `hermes doctor`
 reports the directory, its size and any such skipped entries, and
 warns about directories over 1 GB elsewhere under `cache/` that no pruner covers.
 

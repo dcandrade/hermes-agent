@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import shutil
+import stat
 import subprocess
 import time
 from logging.handlers import RotatingFileHandler
@@ -413,6 +414,24 @@ def release_git_worktrees(repos: set[str]) -> None:
             logger.debug("git worktree prune in %s failed: %s", repo, exc)
 
 
+def _all_owned_by_euid(paths: list[str]) -> bool:
+    """True when this user owns every one of *paths*; one that cannot be inspected is not proof."""
+    euid = os.geteuid()  # windows-footgun: ok — only reached when tracking_supported()
+    try:
+        return all(os.lstat(p).st_uid == euid for p in paths)
+    except OSError:
+        return False
+
+
+def _grant_owner_rwx(entry: Path) -> None:
+    """``chmod -R u+rwx`` on the directories of *entry*; unlinking needs only the parent's
+    bits, so files keep theirs. ``fwalk`` holds each directory by fd and never follows a
+    symlink, so a directory swapped for a link mid-walk cannot carry the chmod out of *entry*."""
+    for _dirpath, _dirnames, _files, fd in os.fwalk(entry):
+        with contextlib.suppress(OSError):
+            os.fchmod(fd, stat.S_IMODE(os.fstat(fd).st_mode) | stat.S_IRWXU)
+
+
 def prune_idle_entries(
     root: Path, max_idle_hours: float, skip_names: frozenset[str], log_file: Path | None = None,
 ) -> int:
@@ -511,6 +530,11 @@ def _prune_idle_entries(
         try:
             if entry.is_dir() and not entry.is_symlink():
                 denied = stuck.rmtree_collecting_permission_errors(entry)
+                # Read-only dirs this user owns (Pants' immutable_inputs, 0555) need no sudo:
+                # only a blocker another uid owns is left for the user to fix.
+                if denied and stuck.tracking_supported() and _all_owned_by_euid(denied):
+                    _grant_owner_rwx(entry)
+                    denied = stuck.rmtree_collecting_permission_errors(entry)
             else:
                 entry.unlink()
         except OSError as exc:
