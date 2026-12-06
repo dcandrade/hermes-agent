@@ -347,6 +347,9 @@ class CronJobCreate(BaseModel):
     script: Optional[str] = None
     context_from: Optional[Any] = None
     enabled_toolsets: Optional[list[str]] = None
+    # Tool-name globs applied after the toolsets (cron.jobs.create_job normalizes them).
+    disabled_tools: Optional[list[str]] = None
+    enabled_tools: Optional[list[str]] = None
     workdir: Optional[str] = None
     no_agent: bool = False
     # Validated in cron.jobs.create_job (unknown IANA zone / out-of-range grace -> 400).

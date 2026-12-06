@@ -255,6 +255,19 @@ hermes cron edit market-open --grace-minutes 180  # run up to 3h late
 
 `0` means never catch up; `--grace-minutes ""` restores the computed window. It only applies to cron expressions — `once` and `interval` schedules have no missed wall clock to catch up on.
 
+## Restricting a job's tools
+
+`enabled_toolsets` picks whole toolsets. To drop single tools from ONE job — say the write tools of an MCP server — give it `disabled_tools`, a list of tool names or globs. `enabled_tools` is the opposite: an allowlist that keeps only the matching tools of the job's toolsets. Both apply after the toolset selection and only to that job; interactive sessions and other jobs keep the tools.
+
+```bash
+hermes cron create "every 1h" "Summarize new messages in #ops" \
+  --disabled-tools 'mcp__slack__*send*,mcp__slack__*delete*'
+hermes cron edit <job_id> --enabled-tools 'web_search,mcp__github__get_*'
+hermes cron edit <job_id> --disabled-tools ""   # clear
+```
+
+A removed tool is missing from the tool list the model sees and from `tool_search`, and a `tool_call` naming it is refused. The dashboard API takes the same two fields as JSON lists. The agent's own `cronjob` tool cannot set them, so a job cannot loosen its own filter. Memory-provider and context-engine tools are governed by the `memory` and `context_engine` toolsets, not by these globs.
+
 ## Editing jobs
 
 You do not need to delete and recreate jobs just to change them.

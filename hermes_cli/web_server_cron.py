@@ -355,6 +355,7 @@ def _create_cron_job_sync(body: CronJobCreate, profile: Optional[str] = None):
             context_from=context_from,
             # [] is an explicit zero-tool allowlist, not "unrestricted" (#82010/#148886).
             enabled_toolsets=_cron_string_list(body.enabled_toolsets, keep_empty=True),
+            disabled_tools=body.disabled_tools, enabled_tools=body.enabled_tools,
             workdir=_cron_optional_text(body.workdir),
             no_agent=no_agent,
             timezone=_cron_optional_text(body.timezone),

@@ -724,6 +724,8 @@ def _action_create(a: dict[str, Any]) -> str:
             script=_normalize_optional_job_value(script), context_from=context_from,
             # [] is an explicit zero-tool allowlist, not a clear back to the unrestricted default (#82010).
             enabled_toolsets=a["enabled_toolsets"] if a["enabled_toolsets"] is not None else None,
+            # CLI-only lane like reasoning_effort: an agent must not loosen its own cron tool filter.
+            disabled_tools=a["disabled_tools"], enabled_tools=a["enabled_tools"],
             workdir=_normalize_optional_job_value(a["workdir"]),
             no_agent=_no_agent, attach_to_session=a["attach_to_session"],
             monitor_script=_normalize_optional_job_value(a["monitor_script"]),
@@ -955,10 +957,14 @@ def _update_context_from(job: dict[str, Any], a: dict[str, Any], updates: dict[s
 
 
 def _update_run_fields(job: dict[str, Any], a: dict[str, Any], updates: dict[str, Any]) -> Optional[str]:
-    """enabled_toolsets / attach_to_session / workdir / no_agent / repeat / schedule."""
+    """enabled_toolsets / disabled_tools / enabled_tools / attach_to_session / workdir / no_agent / repeat / schedule."""
     if a["enabled_toolsets"] is not None:
         # [] is an explicit zero-tool allowlist, not a clear back to the unrestricted default (#82010).
         updates["enabled_toolsets"] = a["enabled_toolsets"]
+    for field in ("disabled_tools", "enabled_tools"):
+        if a[field] is not None:
+            # CLI-only lane; update_job normalizes, '' clears.
+            updates[field] = a[field]
     if a["attach_to_session"] is not None:
         updates["attach_to_session"] = bool(a["attach_to_session"])
     if a["workdir"] is not None:
@@ -1078,6 +1084,8 @@ def cronjob(
     context_from: Optional[str | list[str]] = None,
     continuity: Optional[bool] = None,
     enabled_toolsets: Optional[list[str]] = None,
+    disabled_tools: Optional[list[str] | str] = None,
+    enabled_tools: Optional[list[str] | str] = None,
     workdir: Optional[str] = None,
     no_agent: Optional[bool] = None,
     attach_to_session: Optional[bool] = None,

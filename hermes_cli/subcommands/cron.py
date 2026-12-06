@@ -40,6 +40,14 @@ def _add_wrap_response(parser, *, allow_inherit: bool = False) -> None:
             help="Remove this job's override so it follows the global cron.wrap_response again.")
 
 
+_DISABLED_TOOLS_HELP = (
+    "Comma-separated tool names or globs this job's agent never gets, applied after its toolsets "
+    "(e.g. 'mcp__slack__*send*,mcp__slack__*delete*'). Only this job is affected.")
+_ENABLED_TOOLS_HELP = (
+    "Comma-separated tool names or globs: this job's agent keeps ONLY the matching tools of its "
+    "toolsets (an allowlist; e.g. 'web_search,mcp__github__get_*').")
+
+
 def build_cron_parser(subparsers, *, cmd_cron: Callable) -> None:
     """Attach the ``cron`` subcommand (and its sub-actions) to ``subparsers``."""
     cron_parser = subparsers.add_parser(
@@ -95,6 +103,10 @@ def build_cron_parser(subparsers, *, cmd_cron: Callable) -> None:
     cron_create.add_argument("--workdir",
         help="Absolute path for the job to run from. Injects AGENTS.md / CLAUDE.md / .cursorrules from that directory and uses it as the cwd for terminal/file/code_exec tools. Omit to preserve old behaviour (no project context files).",
     )
+    cron_create.add_argument("--disabled-tools", dest="disabled_tools",
+        help=_DISABLED_TOOLS_HELP)
+    cron_create.add_argument("--enabled-tools", dest="enabled_tools",
+        help=_ENABLED_TOOLS_HELP)
     cron_create.add_argument("--model",
         help="Pin this job to a specific inference model (user-owned; the "
             "agent's cronjob tool cannot set this). Omit to follow "
@@ -175,6 +187,10 @@ def build_cron_parser(subparsers, *, cmd_cron: Callable) -> None:
     cron_edit.add_argument("--workdir",
         help="Absolute path for the job to run from (injects AGENTS.md etc. and sets terminal cwd). Pass empty string to clear.",
     )
+    cron_edit.add_argument("--disabled-tools", dest="disabled_tools",
+        help=_DISABLED_TOOLS_HELP + " Replaces the list; pass empty string to clear.")
+    cron_edit.add_argument("--enabled-tools", dest="enabled_tools",
+        help=_ENABLED_TOOLS_HELP + " Replaces the list; pass empty string to clear.")
     cron_edit.add_argument("--model",
         help="Pin this job to a specific inference model (user-owned; the "
             "agent's cronjob tool cannot set this). Pass empty string to "
