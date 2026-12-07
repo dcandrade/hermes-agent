@@ -1,6 +1,7 @@
 """Toolset helpers: get/resolve/validate named tool groups (static TOOLSETS + registry-registered)."""
 
-from typing import Dict, List, Any, Set, Optional, Tuple
+from fnmatch import fnmatchcase
+from typing import Dict, Iterable, List, Any, Set, Optional, Tuple
 
 
 # Shared tool list for CLI and all messaging platform toolsets (edit once, all
@@ -462,6 +463,48 @@ def tool_selection_key(enabled: Optional[list[str]], disabled: Optional[list[str
     """The toolset selection a tools[] snapshot was built from, order-free. Recorded next to the registry
     generation: the tools[] freeze (``tools.mcp_tool_agent``) holds new tools back only while neither moved."""
     return frozenset(enabled) if enabled is not None else None, frozenset(disabled or ())
+
+
+# Per-tool rules ride in a ``disabled_toolsets`` list as prefixed entries rather than in a new parameter: the
+# agent stores that list, so tools[], MCP refreshes, the tool_search catalog, the ``tool_call`` scope and delegate
+# children (which inherit it verbatim) all apply them through ``model_tools._select_tool_names``.
+TOOL_DENY_PREFIX, TOOL_ONLY_PREFIX = "tool:", "tool-only:"
+TOOL_RULE_PREFIXES = (TOOL_DENY_PREFIX, TOOL_ONLY_PREFIX)
+
+
+def tool_rule_toolsets(disabled_tools: Optional[Iterable[str]], enabled_tools: Optional[Iterable[str]]) -> list[str]:
+    """``disabled_toolsets`` entries for tool-name globs: *disabled_tools* are removed; *enabled_tools*, when not
+    None, keeps only matching tools (``[]`` keeps none: the empty pattern matches no name)."""
+    rules = [TOOL_DENY_PREFIX + pattern for pattern in disabled_tools or ()]
+    if enabled_tools is not None:
+        rules += [TOOL_ONLY_PREFIX + pattern for pattern in list(enabled_tools) or [""]]
+    return rules
+
+
+def apply_tool_rules(tools: set[str], selection: Iterable[str]) -> None:
+    """Apply the :func:`tool_rule_toolsets` entries of a disabled-toolsets *selection* to *tools*, in place."""
+    deny = [entry[len(TOOL_DENY_PREFIX):] for entry in selection if entry.startswith(TOOL_DENY_PREFIX)]
+    only = [entry[len(TOOL_ONLY_PREFIX):] for entry in selection if entry.startswith(TOOL_ONLY_PREFIX)]
+    tools.difference_update([name for name in tools if any(fnmatchcase(name, pattern) for pattern in deny)])
+    if only:
+        tools.intersection_update([name for name in tools if any(fnmatchcase(name, pattern) for pattern in only)])
+
+
+def merge_tool_filters(disabled: Optional[list[str]], enabled: Optional[list[str]], floor_disabled: Optional[list[str]],
+                       floor_enabled: Optional[list[str]]) -> tuple[Optional[list[str]], Optional[list[str]]]:
+    """``(disabled_tools, enabled_tools)`` at least as tight as both filters: deny globs unioned, allowlists
+    (None = no allowlist) intersected. Glob containment is not decided: a glob survives only when the other
+    allowlist holds the same glob, an exact name only when the other allowlist matches it, so the result never
+    allows a tool either filter refuses (an unprovable pair is dropped: fail-closed)."""
+    merged_disabled = list(dict.fromkeys([*(disabled or ()), *(floor_disabled or ())])) or None
+    if enabled is None or floor_enabled is None:
+        return merged_disabled, floor_enabled if enabled is None else enabled
+
+    def covered(pattern: str, other: list[str]) -> bool:
+        return pattern in other or (not set("*?[") & set(pattern) and any(fnmatchcase(pattern, o) for o in other))
+
+    return merged_disabled, list(dict.fromkeys(
+        [p for p in enabled if covered(p, floor_enabled)] + [p for p in floor_enabled if covered(p, enabled)]))
 
 
 def agent_tool_drops(agent: Any) -> frozenset:

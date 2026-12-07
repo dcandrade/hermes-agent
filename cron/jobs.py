@@ -1692,6 +1692,20 @@ def _normalize_enabled_toolsets(value: Any) -> Optional[list[str]]:
     return [str(j).strip() for j in value if str(j).strip()]
 
 
+def _normalize_tool_patterns(value: Any) -> Optional[list[str]]:
+    """Per-job tool-name globs (``disabled_tools`` / ``enabled_tools``); a comma-separated string is accepted
+    (CLI, hand-edited jobs.json). Only None is unset: an empty or blank value is [], for ``enabled_tools`` a
+    zero-tool allowlist like ``enabled_toolsets`` (#82010), so a blanked hand edit fails closed. The one clear
+    is the explicit ``cron edit --enabled-tools ''`` (``tools.cronjob_tools._update_run_fields``)."""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        value = value.split(",")
+    if not isinstance(value, (list, tuple)):
+        raise ValueError("disabled_tools / enabled_tools must be a list of tool names or glob patterns.")
+    return [str(p).strip() for p in value if str(p).strip()]
+
+
 def _normalize_reasoning_effort(value: Any) -> Optional[str]:
     """Spelling-only validation via the shared parser (cron knob never stricter/looser than
     config.yaml); model capability is deliberately NOT checked (model unknowable at create time,
@@ -1723,6 +1737,8 @@ _CREATE_FIELD_NORMALIZERS: dict[str, Callable[[Any], Any]] = {
     "monitor_script": _normalize_job_optional_text,
     "monitor_url": _normalize_job_optional_text,
     "enabled_toolsets": _normalize_enabled_toolsets,
+    "disabled_tools": _normalize_tool_patterns,
+    "enabled_tools": _normalize_tool_patterns,
     "workdir": _normalize_workdir,
     "no_agent": bool,
     "context_from": _normalize_context_from,
@@ -1736,6 +1752,8 @@ _CREATE_FIELD_NORMALIZERS: dict[str, Callable[[Any], Any]] = {
 _UPDATE_FIELD_NORMALIZERS: dict[str, Callable[[Any], Any]] = {
     # [] is an explicit zero-tool allowlist and must survive the update path as [] too (#82010).
     "enabled_toolsets": _normalize_enabled_toolsets,
+    "disabled_tools": _normalize_tool_patterns,
+    "enabled_tools": _normalize_tool_patterns,
     "workdir": lambda v: None if v in {None, "", False} else _normalize_workdir(v),
     "monitor_script": _normalize_job_optional_text,
     "monitor_url": _normalize_job_optional_text,
@@ -1787,6 +1805,8 @@ def create_job(
     script: Optional[str] = None,
     context_from: Optional[str | list[str]] = None,
     enabled_toolsets: Optional[list[str]] = None,
+    disabled_tools: Optional[list[str]] = None,
+    enabled_tools: Optional[list[str]] = None,
     workdir: Optional[str] = None,
     no_agent: bool = False,
     attach_to_session: Optional[bool] = None,
@@ -1814,7 +1834,9 @@ def create_job(
     interpreter: absolute/``~`` Python for ``.py`` script/monitor_script, validated at run time
     (a venv can be rebuilt or moved after creation). timezone: IANA key pinning the schedule's
     wall clock (None/'' = inherit the profile zone). grace_minutes: catch-up window override
-    (0 = never catch up). wrap_response: None inherits cron.wrap_response, a bool overrides it."""
+    (0 = never catch up). wrap_response: None inherits cron.wrap_response, a bool overrides it.
+    disabled_tools / enabled_tools: tool-name globs removed from / the only ones kept in this job's
+    tool surface, applied after the toolset selection (``toolsets.tool_rule_toolsets``)."""
     if not isinstance(paused, bool):
         raise ValueError("paused must be a boolean.")
     if paused_reason is not None and not isinstance(paused_reason, str):
@@ -1906,6 +1928,7 @@ def create_job(
         ("failure_deliver", f["failure_deliver"]), ("interpreter", f["interpreter"]),
         ("timezone", f["timezone"]), ("grace_minutes", f["grace_minutes"]),
         ("catch_up", f["catch_up"]), ("wrap_response", f["wrap_response"]),
+        ("disabled_tools", f["disabled_tools"]), ("enabled_tools", f["enabled_tools"]),
     ):
         if value is not None:
             job[key] = value

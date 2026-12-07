@@ -470,7 +470,8 @@ def _validate_context_from_refs(refs: list[Any]) -> Optional[str]:
 # Optional fields echoed by _format_job only when truthy (order = JSON key order).
 _FORMAT_JOB_OPTIONAL_KEYS = (
     "script", "reasoning_effort", "monitor_script", "monitor_url",
-    "monitor_state", "no_agent", "enabled_toolsets", "workdir", "interpreter", "timezone")
+    "monitor_state", "no_agent", "enabled_toolsets", "disabled_tools", "workdir",
+    "interpreter", "timezone")
 
 
 def _format_job(job: dict[str, Any]) -> dict[str, Any]:
@@ -512,6 +513,8 @@ def _format_job(job: dict[str, Any]) -> dict[str, Any]:
     for key in _FORMAT_JOB_OPTIONAL_KEYS:
         if job.get(key):
             result[key] = True if key == "no_agent" else job[key]
+    if job.get("enabled_tools") is not None:  # [] is a zero-tool allowlist, not "no allowlist"
+        result["enabled_tools"] = job["enabled_tools"]
     stored_refs = job.get("context_from") or []
     if isinstance(stored_refs, str):
         stored_refs = [stored_refs]

@@ -22,7 +22,7 @@ from tools.registry import (
     CHECK_FN_CACHE_BYPASS, check_fn_cache_epoch, check_fn_cache_scope, check_fn_verdict_window, discover_builtin_tools,
     registry, tool_error)
 from tools.registry import _MAX_TOOL_ERROR_CHARS as _TOOL_ERROR_MAX_LEN
-from toolsets import resolve_toolset, validate_toolset
+from toolsets import TOOL_RULE_PREFIXES, apply_tool_rules, resolve_toolset, validate_toolset
 from tools.arg_coercion import coerce_tool_args
 from tools.todo_tool import TODO_LEGACY_ALIASES, TODO_SCHEMA
 
@@ -302,6 +302,8 @@ def _apply_toolset_selection(tools: set, names: list[str], quiet_mode: bool, *, 
     from toolsets import bundle_non_core_tools, get_toolset
     verb, icon = ("Disabled", "🚫") if disable else ("Enabled", "✅")
     for name in names:
+        if name.startswith(TOOL_RULE_PREFIXES):
+            continue  # per-tool rule, applied by _select_tool_names
         if validate_toolset(name):
             label = f"{verb} toolset"
             if disable and (name.startswith("hermes-") or (get_toolset(name) or {}).get("posture")):
@@ -352,6 +354,7 @@ def _select_tool_names(enabled_toolsets: Optional[list[str]], disabled_toolsets:
     # disabled toolset are strictly stripped out. See issue #17309.
     if disabled_toolsets:
         _apply_toolset_selection(tools, disabled_toolsets, quiet_mode, disable=True)
+        apply_tool_rules(tools, disabled_toolsets)
     return tools
 
 
