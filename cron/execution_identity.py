@@ -9,6 +9,7 @@ scheduled occurrence.
 """
 from __future__ import annotations
 
+import copy
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from typing import Any, Mapping, Optional
@@ -29,6 +30,7 @@ class CronExecution:
 class _BoundCronExecution:
     execution: CronExecution
     delivery_job: dict[str, Any]
+    tool_filter: tuple[Any, Any]  # the job's raw (disabled_tools, enabled_tools), normalized on read
 
 
 _CURRENT: ContextVar[Optional[_BoundCronExecution]] = ContextVar(
@@ -50,7 +52,8 @@ def enter_cron_execution(job: Mapping[str, Any], execution_id: str, record: Mapp
         started_at=record.get("started_at"),
         profile=current_profile_name("default") or "default",
     )
-    return _CURRENT.set(_BoundCronExecution(execution, _snapshot_delivery_job(job)))
+    tool_filter = copy.deepcopy((job.get("disabled_tools"), job.get("enabled_tools")))
+    return _CURRENT.set(_BoundCronExecution(execution, _snapshot_delivery_job(job), tool_filter))
 
 
 def exit_cron_execution(token: Optional[Token]) -> None:
@@ -67,6 +70,18 @@ def _current_bound() -> Optional[_BoundCronExecution]:
 def current_cron_execution() -> Optional[CronExecution]:
     bound = _current_bound()
     return bound.execution if bound is not None else None
+
+
+def current_cron_tool_filter() -> Optional[tuple[list[str], Optional[list[str]]]]:
+    """``(disabled_tools, enabled_tools)`` of the firing job bound here, normalized as the scheduler reads them
+    (a malformed value raises); ``None`` outside a cron run, in a delegated child, or for an unfiltered job."""
+    from cron.jobs import _normalize_tool_patterns
+
+    bound = _current_bound()
+    if bound is None:
+        return None
+    disabled, enabled = (_normalize_tool_patterns(value) for value in bound.tool_filter)
+    return (disabled or [], enabled) if disabled or enabled is not None else None
 
 
 def _current_cron_execution_job() -> Optional[dict[str, Any]]:

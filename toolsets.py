@@ -490,6 +490,23 @@ def apply_tool_rules(tools: set[str], selection: Iterable[str]) -> None:
         tools.intersection_update([name for name in tools if any(fnmatchcase(name, pattern) for pattern in only)])
 
 
+def merge_tool_filters(disabled: Optional[list[str]], enabled: Optional[list[str]], floor_disabled: Optional[list[str]],
+                       floor_enabled: Optional[list[str]]) -> tuple[Optional[list[str]], Optional[list[str]]]:
+    """``(disabled_tools, enabled_tools)`` at least as tight as both filters: deny globs unioned, allowlists
+    (None = no allowlist) intersected. Glob containment is not decided: a glob survives only when the other
+    allowlist holds the same glob, an exact name only when the other allowlist matches it, so the result never
+    allows a tool either filter refuses (an unprovable pair is dropped: fail-closed)."""
+    merged_disabled = list(dict.fromkeys([*(disabled or ()), *(floor_disabled or ())])) or None
+    if enabled is None or floor_enabled is None:
+        return merged_disabled, floor_enabled if enabled is None else enabled
+
+    def covered(pattern: str, other: list[str]) -> bool:
+        return pattern in other or (not set("*?[") & set(pattern) and any(fnmatchcase(pattern, o) for o in other))
+
+    return merged_disabled, list(dict.fromkeys(
+        [p for p in enabled if covered(p, floor_enabled)] + [p for p in floor_enabled if covered(p, enabled)]))
+
+
 def agent_tool_drops(agent: Any) -> frozenset:
     """Tool names *agent* never carries, whatever its toolsets resolved to: the side-agent drops and
     the toolsets its session platform does not get. Applied at load, MCP refresh and prefix restore."""

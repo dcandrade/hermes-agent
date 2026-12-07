@@ -266,7 +266,28 @@ hermes cron edit <job_id> --enabled-tools 'web_search,mcp__github__get_*'
 hermes cron edit <job_id> --disabled-tools ""   # clear
 ```
 
-A removed tool is missing from the tool list the model sees and from `tool_search`, and a `tool_call` naming it is refused. The dashboard API takes the same two fields as JSON lists. The agent's own `cronjob` tool cannot set them, so a job cannot loosen its own filter. Memory-provider and context-engine tools are governed by the `memory` and `context_engine` toolsets, not by these globs.
+A removed tool is missing from the tool list the model sees and from `tool_search`, and a `tool_call` naming it is refused. The dashboard API takes the same two fields as JSON lists (`null` clears).
+
+:::warning Use the allowlist as a security boundary
+`disabled_tools` only removes the names you thought of: a tool an MCP server adds or renames later walks past it. When the filter guards against misuse rather than trimming tokens, use `enabled_tools`, and keep out of it the tools that reach around any filter: `terminal`, `execute_code`, file writes (a written script can be scheduled as a `no_agent` job) and `cronjob_manage`.
+:::
+
+How names match:
+
+- Patterns are `fnmatch` globs (`*`, `?`, `[...]`) matched **case-sensitively** against the registered tool name.
+- An MCP tool is named `mcp__<server>__<tool>`, with every character outside `[A-Za-z0-9_]` replaced by `_`: the tools of a server called `my-slack` match `mcp__my_slack__*`.
+- A name longer than 64 characters is cut and given a hash suffix (`..._1a2b3c4d`) so providers accept it; match such a tool with a prefix glob.
+- In a hand-edited `jobs.json`, an empty or blank `enabled_tools` (`""`, `" "`, `","`, `[""]`) is a zero-tool allowlist, never "no allowlist": delete the key or set it to `null` to lift it. On the CLI, `--enabled-tools ""` is the clear.
+
+The agent's own `cronjob` tool cannot set either field. With `cron.allow_agent_scheduling: true` a job's agent can create and edit jobs, and every job it creates or edits — its own or any other — keeps at least the running job's filter: the `disabled_tools` are added to the target's, and the running job's `enabled_tools` applies too, intersected with the target's own allowlist (a glob survives only when both lists hold it, an exact name only when the other list matches it). A `run` with an extra prompt on a job whose filter is looser than the running job's is refused.
+
+Not governed by these globs:
+
+- Memory-provider and context-engine tools: use the `memory` and `context_engine` toolsets.
+- `connectors__*` tools, which are not registry tools: leaving `manage_connections` out of the job's tools cuts every connector.
+- `message_agent` (Bot Mode), added after the tool selection.
+- `enabled_toolsets`, which is not carried into jobs the agent creates; only these two fields are.
+- A delegated child keeps the job's filter, but a child that runs on an external ACP agent (`acp_command`) uses that agent's own tools.
 
 ## Editing jobs
 

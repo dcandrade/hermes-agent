@@ -1693,10 +1693,11 @@ def _normalize_enabled_toolsets(value: Any) -> Optional[list[str]]:
 
 
 def _normalize_tool_patterns(value: Any) -> Optional[list[str]]:
-    """Per-job tool-name globs (``disabled_tools`` / ``enabled_tools``). A comma-separated string is
-    accepted (CLI); None or '' clears. An explicit EMPTY list persists as [] — for ``enabled_tools``
-    that is a zero-tool allowlist, like ``enabled_toolsets`` (#82010)."""
-    if value is None or value == "":
+    """Per-job tool-name globs (``disabled_tools`` / ``enabled_tools``); a comma-separated string is accepted
+    (CLI, hand-edited jobs.json). Only None is unset: an empty or blank value is [], for ``enabled_tools`` a
+    zero-tool allowlist like ``enabled_toolsets`` (#82010), so a blanked hand edit fails closed. The one clear
+    is the explicit ``cron edit --enabled-tools ''`` (``tools.cronjob_tools._update_run_fields``)."""
+    if value is None:
         return None
     if isinstance(value, str):
         value = value.split(",")

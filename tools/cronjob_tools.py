@@ -28,8 +28,10 @@ _CRON_RUN_HEARTBEAT_INTERVAL = 10.0
 # mask the gateway watchdog forever — pre-#76502 the parent was at least reaped at ~1800s.
 _CRON_RUN_HEARTBEAT_CEILING = 6 * 3600.0
 
+from cron.execution_identity import current_cron_tool_filter
 from cron.jobs import (
     AmbiguousJobReference,
+    _normalize_tool_patterns,
     claim_job_for_fire,
     get_job,
     is_job_runnable,
@@ -64,6 +66,7 @@ from cron.job_args import (
     _validate_cron_script_path)
 from tools.delegate_tool_config import _get_max_async_children
 from tools.registry import registry, tool_error
+from toolsets import merge_tool_filters
 
 
 def _dumps(payload: dict[str, Any]) -> str:
@@ -673,6 +676,16 @@ def _with_guidance(result: dict[str, Any], job: dict[str, Any], deliver: Optiona
     return result
 
 
+def _inherited_tool_filter(disabled: Any, enabled: Any) -> Optional[tuple[Optional[list[str]], Optional[list[str]]]]:
+    """The ``(disabled_tools, enabled_tools)`` a job created, edited or prompted from inside a tool-filtered cron
+    run must carry: its own merged with the run's, so that run's agent (``cron.allow_agent_scheduling``) cannot
+    route around its filter through another job. ``None`` outside such a run."""
+    running = current_cron_tool_filter()
+    if running is None:
+        return None
+    return merge_tool_filters(_normalize_tool_patterns(disabled), _normalize_tool_patterns(enabled), *running)
+
+
 def _action_create(a: dict[str, Any]) -> str:
     prompt, script = a["prompt"], a["script"]
     deliver = _normalize_deliver_param(a["deliver"])
@@ -712,6 +725,8 @@ def _action_create(a: dict[str, Any]) -> str:
     if a["continuity"] is not None:
         context_from = _apply_continuity(context_from, a["continuity"])
 
+    disabled_tools, enabled_tools = (_inherited_tool_filter(a["disabled_tools"], a["enabled_tools"])
+                                     or (a["disabled_tools"], a["enabled_tools"]))
     from cron.scheduler import CronSchedulerRegistrationError, create_job_with_scheduler_registration
     try:
         job = create_job_with_scheduler_registration(
@@ -724,8 +739,8 @@ def _action_create(a: dict[str, Any]) -> str:
             script=_normalize_optional_job_value(script), context_from=context_from,
             # [] is an explicit zero-tool allowlist, not a clear back to the unrestricted default (#82010).
             enabled_toolsets=a["enabled_toolsets"] if a["enabled_toolsets"] is not None else None,
-            # CLI-only lane like reasoning_effort: an agent must not loosen its own cron tool filter.
-            disabled_tools=a["disabled_tools"], enabled_tools=a["enabled_tools"],
+            # CLI-only lane like reasoning_effort (absent from CRONJOB_SCHEMA): an agent sets no filter of its own.
+            disabled_tools=disabled_tools, enabled_tools=enabled_tools,
             workdir=_normalize_optional_job_value(a["workdir"]),
             no_agent=_no_agent, attach_to_session=a["attach_to_session"],
             monitor_script=_normalize_optional_job_value(a["monitor_script"]),
@@ -789,6 +804,16 @@ def _refreshed_job_view(job_id: str) -> dict[str, Any]:
     return _format_job(get_job(job_id) or {"id": job_id})
 
 
+def _run_prompt_filter_error(job: dict[str, Any]) -> Optional[str]:
+    """A run prompt is a one-fire prompt edit: from a tool-filtered cron run it needs a job already that tight."""
+    own = (_normalize_tool_patterns(job.get("disabled_tools")) or None, _normalize_tool_patterns(job.get("enabled_tools")))
+    inherited = _inherited_tool_filter(*own)
+    if inherited is None or inherited == own:
+        return None
+    return ("This cron run's tool filter is tighter than the job's: run it without a prompt, or update the job "
+            "first (an update from this run gives it this run's filter).")
+
+
 def _action_run(job: dict[str, Any], a: dict[str, Any]) -> str:
     job_id = job["id"]
     # `prompt` on run is transient per-fire context appended to the stored prompt, never
@@ -796,7 +821,7 @@ def _action_run(job: dict[str, Any], a: dict[str, Any]) -> str:
     extra_prompt = a["prompt"] or None
     # See #57331, #57342, #57360.
     if extra_prompt:
-        scan_error = _scan_cron_prompt(extra_prompt)
+        scan_error = _scan_cron_prompt(extra_prompt) or _run_prompt_filter_error(job)
         if scan_error:
             return tool_error(scan_error, success=False)
     # Primary-routed satellite delivery has no sender outside the gateway: hand the run to its ticker.
@@ -963,8 +988,9 @@ def _update_run_fields(job: dict[str, Any], a: dict[str, Any], updates: dict[str
         updates["enabled_toolsets"] = a["enabled_toolsets"]
     for field in ("disabled_tools", "enabled_tools"):
         if a[field] is not None:
-            # CLI-only lane; update_job normalizes, '' clears.
-            updates[field] = a[field]
+            # CLI-only lane: a blank string is the explicit clear; anything else meets update_job's
+            # fail-closed normalizer (a value with no pattern is a zero-tool allowlist).
+            updates[field] = None if isinstance(a[field], str) and not a[field].strip() else a[field]
     if a["attach_to_session"] is not None:
         updates["attach_to_session"] = bool(a["attach_to_session"])
     if a["workdir"] is not None:
@@ -1018,6 +1044,10 @@ def _action_update(job: dict[str, Any], a: dict[str, Any]) -> str:
             return tool_error(error, success=False)
     if not updates:
         return tool_error("No updates provided.", success=False)
+    # Any job edited from a tool-filtered cron run, not only its own, keeps at least that run's filter.
+    inherited = _inherited_tool_filter(_pick(updates, job, "disabled_tools"), _pick(updates, job, "enabled_tools"))
+    if inherited is not None:
+        updates["disabled_tools"], updates["enabled_tools"] = inherited
     updated = update_job(job["id"], updates)
     _notify_provider_jobs_changed_safe()
     # An update can switch modes or delivery — echo the same guidance as create.

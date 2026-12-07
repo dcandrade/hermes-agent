@@ -14,7 +14,8 @@ injected into the prompt; `no_agent=True` makes the script the whole job; always
 `HERMES_HOME/scripts/`, never a command line — `script='echo hi'` is refused at creation), `context_from` (chain job
 A's last output into job B's prompt), `workdir` (run with that directory's `AGENTS.md`/`CLAUDE.md`
 loaded), `disabled_tools`/`enabled_tools` (tool-name globs applied after the toolsets, riding in the
-agent's `disabled_toolsets` via `toolsets.tool_rule_toolsets`; CLI/dashboard only), `timezone` (pin
+agent's `disabled_toolsets` via `toolsets.tool_rule_toolsets`; CLI/dashboard only; a job a cron run's agent
+creates or edits keeps at least that run's filter, `tools/cronjob_tools._inherited_tool_filter`), `timezone` (pin
 the cron expression's wall clock to an IANA zone; absent = the profile's
 zone), `grace_minutes` (override the catch-up window; `0` = never catch up, cron only),
 multi-platform delivery.

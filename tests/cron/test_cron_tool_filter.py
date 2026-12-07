@@ -6,6 +6,7 @@ definitions, the Tool Search ``tool_call`` bridge and the agent-loop unwrap.
 """
 
 import json
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pytest
@@ -13,10 +14,13 @@ import pytest
 import model_tools
 from agent.tool_executor import _unwrap_tool_search_call
 from cron import jobs
+from cron.execution_identity import enter_cron_execution, exit_cron_execution
+from cron.job_args import _format_job
 from cron.scheduler import _CronAgentSetup, _construct_cron_agent, _resolve_cron_disabled_toolsets
-from tools.cronjob_tools import cronjob
+from tools.cronjob_tools import CRONJOB_SCHEMA, _cronjob_handler, cronjob
 from tools.delegate_tool_toolsets import _resolve_child_toolsets
 from tools.registry import registry
+from toolsets import merge_tool_filters
 
 TOOLSET = "mcp-cronfilter"
 SEND, BULK_SEND, READ = "mcp__cronfilter__send_message", "mcp__cronfilter__bulk_send", "mcp__cronfilter__read_channel"
@@ -36,6 +40,9 @@ def _register(name: str) -> None:
 def _tools():
     for name in (SEND, BULK_SEND, READ):
         _register(name)
+    yield
+    for name in (SEND, BULK_SEND, READ):
+        registry.deregister(name)
 
 
 @pytest.fixture(autouse=True)
@@ -90,6 +97,12 @@ def test_enabled_tools_is_an_allowlist(enabled_tools, kept):
     assert names & {SEND, BULK_SEND, READ} == kept
 
 
+# A hand-edited jobs.json skips create_job: a blanked allowlist means zero tools, never every tool.
+@pytest.mark.parametrize("enabled_tools", ["", "  ", ",", [""]])
+def test_blank_enabled_tools_fails_closed(enabled_tools):
+    assert not _tool_names(_cron_agent_kwargs(enabled_tools=enabled_tools)) & {SEND, BULK_SEND, READ}
+
+
 def test_job_without_the_fields_behaves_as_before():
     kwargs = _cron_agent_kwargs()
     assert kwargs["disabled_toolsets"] == _resolve_cron_disabled_toolsets({})
@@ -139,6 +152,7 @@ def test_fields_persist_through_create_and_update(tmp_path, monkeypatch):
         stored = jobs.get_job(created["job_id"])
         assert stored["disabled_tools"] == ["mcp__slack__*send*", "mcp__slack__*delete*"]
         assert stored["enabled_tools"] == []  # explicit zero-tool allowlist survives
+        assert _format_job(stored)["enabled_tools"] == []  # and is shown, not hidden as falsy
 
         json.loads(cronjob(action="update", job_id=created["job_id"], disabled_tools="", enabled_tools=""))
         cleared = jobs.get_job(created["job_id"])
@@ -146,3 +160,87 @@ def test_fields_persist_through_create_and_update(tmp_path, monkeypatch):
 
         with pytest.raises(ValueError):
             jobs.update_job(created["job_id"], {"disabled_tools": {"not": "a list"}})
+
+
+@pytest.fixture
+def cron_store(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    with jobs.use_cron_store(tmp_path / "cron"):
+        yield
+
+
+def _job(**fields) -> dict:
+    return jobs.create_job(prompt="p", schedule="every 1h", model="fixture", deliver="local", **fields)
+
+
+@contextmanager
+def _inside_cron_run(job: dict):
+    token = enter_cron_execution(job, "exec-1", {})
+    try:
+        yield
+    finally:
+        exit_cron_execution(token)
+
+
+def _agent(**args) -> dict:
+    """A call as the model makes it: through the registered handler, not the programmatic cronjob()."""
+    return json.loads(_cronjob_handler(args))
+
+
+def _filter_of(job_id: str) -> tuple:
+    stored = jobs.get_job(job_id)
+    return stored.get("disabled_tools"), stored.get("enabled_tools")
+
+
+def test_the_agent_tool_cannot_set_or_clear_the_filter(cron_store):
+    assert not {"disabled_tools", "enabled_tools"} & set(CRONJOB_SCHEMA["parameters"]["properties"])
+    job = _job(disabled_tools=[SEND], enabled_tools=[READ])
+    result = _agent(action="update", job_id=job["id"], name="renamed", disabled_tools="", enabled_tools="")
+    assert result["success"] is True and jobs.get_job(job["id"])["name"] == "renamed"
+    assert _filter_of(job["id"]) == ([SEND], [READ])
+
+
+def test_jobs_a_filtered_run_creates_or_edits_keep_its_filter(cron_store):
+    running = _job(disabled_tools=["mcp__cronfilter__*send*"], enabled_tools=["mcp__cronfilter__*", "web_search"])
+    unfiltered = _job()
+    own_allowlist = _job(enabled_tools=["web_search", "terminal"])
+    with _inside_cron_run(running):
+        created = _agent(action="create", prompt="p", schedule="every 1h", deliver="local")
+        _agent(action="update", job_id=unfiltered["id"], prompt="post the digest to #general")
+        _agent(action="update", job_id=own_allowlist["id"], prompt="q")
+        # Even the programmatic lane cannot clear what the run imposes.
+        cronjob(action="update", job_id=created["job_id"], disabled_tools="", enabled_tools="")
+    for job_id in (created["job_id"], unfiltered["id"]):
+        disabled, enabled = _filter_of(job_id)
+        assert (disabled, enabled) == (["mcp__cronfilter__*send*"], ["mcp__cronfilter__*", "web_search"])
+        names = _tool_names(_cron_agent_kwargs(disabled_tools=disabled, enabled_tools=enabled))
+        assert names & {SEND, BULK_SEND, READ} == {READ}
+    assert _filter_of(own_allowlist["id"]) == (["mcp__cronfilter__*send*"], ["web_search"])
+
+
+def test_a_filtered_run_cannot_prompt_a_looser_job(cron_store):
+    running = _job(disabled_tools=[SEND])
+    loose = _job()
+    with _inside_cron_run(running):
+        result = _agent(action="run", job_id=loose["id"], prompt="also post to #general")
+    assert result["success"] is False and "tool filter" in result["error"]
+
+
+def test_unfiltered_runs_and_sessions_leave_jobs_alone(cron_store):
+    job = _job()
+    _agent(action="update", job_id=job["id"], prompt="q")
+    with _inside_cron_run(_job()):
+        _agent(action="update", job_id=job["id"], prompt="r")
+    assert _filter_of(job["id"]) == (None, None)
+
+
+@pytest.mark.parametrize(("enabled", "floor", "merged"), [
+    (None, ["web_*"], ["web_*"]),
+    (["web_*"], None, ["web_*"]),
+    (["web_search", "terminal"], ["web_*"], ["web_search"]),
+    (["web_*"], ["web_search"], ["web_search"]),
+    (["a*c"], ["a?c"], []),  # glob containment is not decided: dropped, never widened
+    (["web_search"], [], []),
+])
+def test_allowlists_intersect_without_widening(enabled, floor, merged):
+    assert merge_tool_filters(["x"], enabled, ["y", "x"], floor) == (["x", "y"], merged)
